@@ -212,7 +212,8 @@ RAZORPAY_KEY_SECRET=           # optional
 APP_BASE_URL=http://localhost:3000
 DEMO_LAT=18.5204               # Pune
 DEMO_LNG=73.8567
-MERCHANT_DEMO_PIN_HASH=        # hash of the shop PIN, never the plain PIN
+MERCHANT_PIN_HASH=              # required in production; SHA-256 hex of merchant PIN
+MERCHANT_SESSION_SECRET=        # required in production; random secret of at least 32 bytes
 ```
 
 **Handling rules**

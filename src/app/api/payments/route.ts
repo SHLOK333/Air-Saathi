@@ -7,22 +7,35 @@ import {
   listPayments,
   saveSession,
 } from "@/lib/db";
-import { initiateSimulatedPayment, resolvePaymentApproval } from "@/lib/payments";
+import {
+  assertPaymentConfiguration,
+  initiateSimulatedPayment,
+  PaymentConfigurationError,
+  resolvePaymentApproval,
+} from "@/lib/payments";
 
 export async function GET(req: NextRequest) {
-  const { searchParams } = new URL(req.url);
-  const paymentId = searchParams.get("paymentId");
-  if (paymentId) {
-    const payment = await getPaymentById(paymentId);
-    if (!payment) {
-      return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+  try {
+    assertPaymentConfiguration();
+    const { searchParams } = new URL(req.url);
+    const paymentId = searchParams.get("paymentId");
+    if (paymentId) {
+      const payment = await getPaymentById(paymentId);
+      if (!payment) {
+        return NextResponse.json({ error: "Payment not found" }, { status: 404 });
+      }
+      const order = await getOrderById(payment.orderId);
+      return NextResponse.json({ payment, order });
     }
-    const order = await getOrderById(payment.orderId);
-    return NextResponse.json({ payment, order });
-  }
 
-  const [payments, orders] = await Promise.all([listPayments(), listOrders()]);
-  return NextResponse.json({ payments, orders });
+    const [payments, orders] = await Promise.all([listPayments(), listOrders()]);
+    return NextResponse.json({ payments, orders });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Payment error" },
+      { status: err instanceof PaymentConfigurationError ? 503 : 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -88,7 +101,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Payment error" },
-      { status: 500 }
+      { status: err instanceof PaymentConfigurationError ? 503 : 500 }
     );
   }
 }

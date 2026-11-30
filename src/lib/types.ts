@@ -22,6 +22,8 @@ export interface Shop {
   address: string;
   lat: number;
   lng: number;
+  verified?: boolean;
+  isDemo?: boolean;
   distanceMeters?: number;
   languages: SupportedLanguage[];
   greeting: string;

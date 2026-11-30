@@ -17,7 +17,11 @@ const DB_FILE = path.join(DATA_DIR, "db.json");
 
 function createInitialStore(): LocalStore {
   return {
-    shops: structuredClone(SEED_SHOPS),
+    shops: structuredClone(SEED_SHOPS).map((shop) => ({
+      ...shop,
+      verified: false,
+      isDemo: true,
+    })),
     products: structuredClone(SEED_PRODUCTS),
     orders: [],
     payments: [],
@@ -38,6 +42,11 @@ function readLocalStore(): LocalStore {
     if (!parsed.shops?.length) {
       return createInitialStore();
     }
+    parsed.shops = parsed.shops.map((shop) => ({
+      ...shop,
+      verified: shop.verified === true,
+      isDemo: shop.isDemo ?? true,
+    }));
     return parsed;
   } catch {
     return createInitialStore();
@@ -54,6 +63,10 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return null;
   return createClient(url, key, { auth: { persistSession: false } });
+}
+
+function isSupabaseConfigured(): boolean {
+  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
 export function haversineDistanceMeters(
@@ -73,35 +86,82 @@ export function haversineDistanceMeters(
   return Math.round(R * c);
 }
 
+function boundedNumber(
+  value: string | undefined,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+  integer = false
+): number {
+  const parsed = Number(value);
+  if (!value || !Number.isFinite(parsed)) return fallback;
+  const bounded = Math.min(maximum, Math.max(minimum, parsed));
+  return integer ? Math.floor(bounded) : bounded;
+}
+
+function isValidCoordinate(lat: number, lng: number): boolean {
+  return Number.isFinite(lat) && lat >= -90 && lat <= 90 &&
+    Number.isFinite(lng) && lng >= -180 && lng <= 180;
+}
+
 export async function findNearbyShops(
   lat?: number,
   lng?: number,
-  limit = 10
+  limit?: number,
+  radiusMeters?: number
 ): Promise<Shop[]> {
-  const userLat = typeof lat === "number" && !Number.isNaN(lat) ? lat : DEMO_LOCATION.lat;
-  const userLng = typeof lng === "number" && !Number.isNaN(lng) ? lng : DEMO_LOCATION.lng;
+  const hasCoordinates = lat !== undefined || lng !== undefined;
+  const userLat = lat ?? DEMO_LOCATION.lat;
+  const userLng = lng ?? DEMO_LOCATION.lng;
+  if ((hasCoordinates && (lat === undefined || lng === undefined)) || !isValidCoordinate(userLat, userLng)) {
+    throw new TypeError("A valid latitude and longitude pair is required");
+  }
 
-  const supabase = getSupabaseAdmin();
-  if (supabase) {
+  const configuredLimit = boundedNumber(process.env.SHOP_SEARCH_MAX_RESULTS, 10, 1, 50, true);
+  const configuredRadius = boundedNumber(process.env.SHOP_SEARCH_RADIUS_METERS, 10000, 100, 50000);
+  const maxResults = Math.min(
+    configuredLimit,
+    boundedNumber(limit === undefined ? undefined : String(limit), configuredLimit, 1, 50, true)
+  );
+  const searchRadius = Math.min(
+    configuredRadius,
+    boundedNumber(radiusMeters === undefined ? undefined : String(radiusMeters), configuredRadius, 100, 50000)
+  );
+
+  const supabaseConfigured = Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_SERVICE_ROLE_KEY
+  );
+  if (supabaseConfigured) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      throw new Error("Supabase nearby shop search requires both URL and service role key");
+    }
     const { data, error } = await supabase.rpc("find_nearby_shops", {
       user_lat: userLat,
       user_lng: userLng,
-      max_results: limit,
+      max_results: maxResults,
+      search_radius_meters: searchRadius,
     });
-    if (!error && Array.isArray(data) && data.length > 0) {
-      return data.map((row) => ({
-        id: row.id,
-        name: row.name,
-        category: row.category,
-        address: row.address,
-        lat: row.lat,
-        lng: row.lng,
-        languages: row.languages,
-        greeting: row.greeting,
-        upiId: row.upi_id || "airsaathi@okaxis",
-        distanceMeters: Math.round(row.distance_meters),
-      }));
+    if (error) {
+      throw new Error(`Supabase nearby shop search failed: ${error.message}`);
     }
+    if (!Array.isArray(data)) {
+      throw new Error("Supabase nearby shop search returned an invalid response");
+    }
+    return data.map((row) => ({
+      id: row.id,
+      name: row.name,
+      category: row.category,
+      address: row.address,
+      lat: row.lat,
+      lng: row.lng,
+      verified: Boolean(row.verified),
+      isDemo: Boolean(row.is_demo),
+      languages: row.languages,
+      greeting: row.greeting,
+      upiId: row.upi_id || "airsaathi@okaxis",
+      distanceMeters: Math.round(row.distance_meters),
+    }));
   }
 
   const store = readLocalStore();
@@ -110,16 +170,68 @@ export async function findNearbyShops(
       ...shop,
       distanceMeters: haversineDistanceMeters(userLat, userLng, shop.lat, shop.lng),
     }))
+    .filter((shop) => (shop.distanceMeters ?? Infinity) <= searchRadius)
     .sort((a, b) => (a.distanceMeters ?? 0) - (b.distanceMeters ?? 0))
-    .slice(0, limit);
+    .slice(0, maxResults);
 }
 
 export async function getShopById(shopId: string): Promise<Shop | null> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      throw new Error("Supabase shop lookup requires both URL and service role key");
+    }
+    const { data, error } = await supabase.from("shops").select("*").eq("id", shopId).maybeSingle();
+    if (error) throw new Error(`Supabase shop lookup failed: ${error.message}`);
+    if (!data) return null;
+    return {
+      id: data.id,
+      name: data.name,
+      category: data.category,
+      address: data.address,
+      lat: data.lat,
+      lng: data.lng,
+      verified: Boolean(data.verified),
+      isDemo: Boolean(data.is_demo),
+      languages: data.languages ?? [],
+      greeting: data.greeting,
+      upiId: data.upi_id || "airsaathi@okaxis",
+    };
+  }
+
   const store = readLocalStore();
   return store.shops.find((s) => s.id === shopId) ?? null;
 }
 
 export async function updateShopUpiId(shopId: string, upiId: string): Promise<Shop | null> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      throw new Error("Supabase shop update requires both URL and service role key");
+    }
+    const { data, error } = await supabase
+      .from("shops")
+      .update({ upi_id: upiId.trim() })
+      .eq("id", shopId)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(`Supabase shop update failed: ${error.message}`);
+    if (!data) return null;
+    return {
+      id: data.id,
+      name: data.name,
+      category: data.category,
+      address: data.address,
+      lat: data.lat,
+      lng: data.lng,
+      verified: Boolean(data.verified),
+      isDemo: Boolean(data.is_demo),
+      languages: data.languages ?? [],
+      greeting: data.greeting,
+      upiId: data.upi_id || "airsaathi@okaxis",
+    };
+  }
+
   const store = readLocalStore();
   const shop = store.shops.find((s) => s.id === shopId);
   if (!shop) return null;
@@ -129,25 +241,35 @@ export async function updateShopUpiId(shopId: string, upiId: string): Promise<Sh
 }
 
 export async function getCatalog(shopId: string): Promise<Product[]> {
-  const supabase = getSupabaseAdmin();
-  if (supabase) {
+  const supabaseConfigured = Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_SERVICE_ROLE_KEY
+  );
+  if (supabaseConfigured) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      throw new Error("Supabase catalog lookup requires both URL and service role key");
+    }
     const { data, error } = await supabase
       .from("products")
       .select("*")
       .eq("shop_id", shopId)
       .order("name", { ascending: true });
-    if (!error && Array.isArray(data) && data.length > 0) {
-      return data.map((p) => ({
-        id: p.id,
-        shopId: p.shop_id,
-        name: p.name,
-        priceInr: Number(p.price_inr),
-        unit: p.unit,
-        inStock: Boolean(p.in_stock),
-        synonyms: p.synonyms ?? [],
-        category: p.category,
-      }));
+    if (error) {
+      throw new Error(`Supabase catalog lookup failed: ${error.message}`);
     }
+    if (!Array.isArray(data)) {
+      throw new Error("Supabase catalog lookup returned an invalid response");
+    }
+    return data.map((p) => ({
+      id: p.id,
+      shopId: p.shop_id,
+      name: p.name,
+      priceInr: Number(p.price_inr),
+      unit: p.unit,
+      inStock: Boolean(p.in_stock),
+      synonyms: p.synonyms ?? [],
+      category: p.category,
+    }));
   }
 
   const store = readLocalStore();
@@ -155,18 +277,12 @@ export async function getCatalog(shopId: string): Promise<Product[]> {
 }
 
 export async function upsertProduct(product: Product): Promise<Product> {
-  const store = readLocalStore();
-  const idx = store.products.findIndex((p) => p.id === product.id);
-  if (idx >= 0) {
-    store.products[idx] = product;
-  } else {
-    store.products.push(product);
-  }
-  writeLocalStore(store);
-
-  const supabase = getSupabaseAdmin();
-  if (supabase) {
-    await supabase.from("products").upsert({
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      throw new Error("Supabase product update requires both URL and service role key");
+    }
+    const { error } = await supabase.from("products").upsert({
       id: product.id,
       shop_id: product.shopId,
       name: product.name,
@@ -177,20 +293,41 @@ export async function upsertProduct(product: Product): Promise<Product> {
       category: product.category,
       updated_at: new Date().toISOString(),
     });
+    if (error) throw new Error(`Supabase product update failed: ${error.message}`);
+    return product;
   }
+
+  const store = readLocalStore();
+  const idx = store.products.findIndex((p) => p.id === product.id);
+  if (idx >= 0) {
+    store.products[idx] = product;
+  } else {
+    store.products.push(product);
+  }
+  writeLocalStore(store);
+
   return product;
 }
 
 export async function deleteProduct(productId: string): Promise<boolean> {
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      throw new Error("Supabase product deletion requires both URL and service role key");
+    }
+    const { data, error } = await supabase
+      .from("products")
+      .delete()
+      .eq("id", productId)
+      .select("id");
+    if (error) throw new Error(`Supabase product deletion failed: ${error.message}`);
+    return Array.isArray(data) && data.length > 0;
+  }
+
   const store = readLocalStore();
   const prevLen = store.products.length;
   store.products = store.products.filter((p) => p.id !== productId);
   writeLocalStore(store);
-
-  const supabase = getSupabaseAdmin();
-  if (supabase) {
-    await supabase.from("products").delete().eq("id", productId);
-  }
   return store.products.length < prevLen;
 }
 

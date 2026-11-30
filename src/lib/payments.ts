@@ -11,8 +11,38 @@ import {
 import { CartItem, Order, Payment } from "./types";
 import { buildUpiLinks } from "./upi";
 
+const DEV_PAYMENT_SECRET = "air-saathi-dev-sim-secret-do-not-use-in-prod";
+
+export class PaymentConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentConfigurationError";
+  }
+}
+
 function getPaymentSecret(): string {
-  return process.env.PAYMENT_SIM_SECRET || "air-saathi-dev-sim-secret-do-not-use-in-prod";
+  const secret = process.env.PAYMENT_SIM_SECRET;
+  if (secret?.trim()) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new PaymentConfigurationError("PAYMENT_SIM_SECRET is required in production.");
+  }
+  return DEV_PAYMENT_SECRET;
+}
+
+export function assertPaymentConfiguration(): void {
+  if (process.env.NODE_ENV === "production") {
+    getPaymentSecret();
+    throw new PaymentConfigurationError(
+      "Production payments are disabled: no cryptographically verified payment gateway integration is configured."
+    );
+  }
+
+  const configuredMode = process.env.PAYMENT_MODE;
+  if (configuredMode && configuredMode !== "simulated") {
+    throw new PaymentConfigurationError(
+      `PAYMENT_MODE=${configuredMode} is not supported; only development/test simulation is available.`
+    );
+  }
 }
 
 export function signApprovalToken(paymentId: string, orderId: string, amountInr: number): string {
@@ -26,9 +56,10 @@ export function verifyApprovalToken(
   orderId: string,
   amountInr: number
 ): boolean {
+  if (!/^[a-f0-9]{64}$/i.test(token)) return false;
   const expected = signApprovalToken(paymentId, orderId, amountInr);
-  const a = Buffer.from(token);
-  const b = Buffer.from(expected);
+  const a = Buffer.from(token, "hex");
+  const b = Buffer.from(expected, "hex");
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
@@ -50,6 +81,8 @@ export async function initiateSimulatedPayment(input: InitiatePaymentInput): Pro
   order: Order;
   payment: Payment;
 }> {
+  assertPaymentConfiguration();
+
   // Idempotency check: duplicate payment taps must return the existing payment
   const existing = await findPaymentByIdempotencyKey(input.idempotencyKey);
   if (existing) {
@@ -121,11 +154,11 @@ export async function initiateSimulatedPayment(input: InitiatePaymentInput): Pro
   await savePayment(payment);
 
   if (requiresApproval) {
-    // Wait for explicit phone / manual UPI approval — do NOT mark success yet
+    // In development/test simulation, keep higher-value or UPI Blink payments pending.
     return { order, payment };
   }
 
-  // Step 3: within limit -> simulated settlement succeeds
+  // Development/test simulation only: this is not provider-verified settlement.
   payment.status = "success";
   payment.updatedAt = new Date().toISOString();
   await savePayment(payment);
@@ -140,6 +173,8 @@ export async function resolvePaymentApproval(input: {
   decision: "approve" | "decline";
   upiRef?: string;
 }): Promise<Payment> {
+  assertPaymentConfiguration();
+
   const payment = await getPaymentById(input.paymentId);
   if (!payment) {
     throw new Error("Payment not found.");

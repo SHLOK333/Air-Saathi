@@ -64,6 +64,16 @@ export async function POST(req: NextRequest) {
 
     const lat = typeof body.lat === "number" ? body.lat : undefined;
     const lng = typeof body.lng === "number" ? body.lng : undefined;
+    if (
+      process.env.NODE_ENV === "production" &&
+      (lat === undefined || lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng) ||
+        lat < -90 || lat > 90 || lng < -180 || lng > 180)
+    ) {
+      return NextResponse.json(
+        { error: "Valid current coordinates are required for nearby shopping" },
+        { status: 400 }
+      );
+    }
 
     const result = await runAgentTurn({ sessionId, utterance, lat, lng });
     return NextResponse.json(result);

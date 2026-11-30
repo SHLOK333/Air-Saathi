@@ -22,6 +22,8 @@ import {
 import { Bot, getShopBot } from "@/components/Bot";
 import { SpatialRadar } from "@/components/Radar";
 import { UpiBlinkCard } from "@/components/UpiBlinkCard";
+import { GestureControl } from "@/components/GestureControl";
+import { SpatialGestureController, SpatialGesture } from "@/lib/gesture-controller";
 import {
   speakText,
   startBrowserSpeechRecognition,
@@ -78,11 +80,14 @@ export default function CustomerVoicePage() {
   const [coords, setCoords] = useState<{ lat?: number; lng?: number }>({});
   const [statusNotice, setStatusNotice] = useState<string>("");
   const [viewMode, setViewMode] = useState<"radar" | "list">("radar");
+  const [gesturesEnabled, setGesturesEnabled] = useState(false);
+  const [gestureStatus, setGestureStatus] = useState("");
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const stopBrowserRecRef = useRef<(() => void) | null>(null);
   const silencePromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const silenceIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gestureControllerRef = useRef<SpatialGestureController | null>(null);
 
   const clearSilenceTimers = useCallback(() => {
     if (silencePromptTimerRef.current) clearTimeout(silencePromptTimerRef.current);
@@ -98,21 +103,24 @@ export default function CustomerVoicePage() {
 
   const loadInitialState = useCallback(async () => {
     try {
-      const [sessRes, shopsRes] = await Promise.all([
-        fetch(`/api/agent?sessionId=${encodeURIComponent(sessionId)}`),
-        fetch(
-          coords.lat && coords.lng
-            ? `/api/shops?lat=${coords.lat}&lng=${coords.lng}`
-            : "/api/shops"
-        ),
-      ]);
+      const sessPromise = fetch(`/api/agent?sessionId=${encodeURIComponent(sessionId)}`);
+      const shopsPromise =
+        coords.lat !== undefined && coords.lng !== undefined
+          ? fetch(`/api/shops?lat=${coords.lat}&lng=${coords.lng}`)
+          : null;
+      const [sessRes, shopsRes] = await Promise.all([sessPromise, shopsPromise]);
       const sessData = await sessRes.json();
-      const shopsData = await shopsRes.json();
+      const shopsData = shopsRes ? await shopsRes.json() : null;
       if (sessData.session) {
         setSession(sessData.session);
         setLimitInput(String(sessData.session.spendLimitInr));
       }
-      if (shopsData.shops) setShops(shopsData.shops);
+      if (shopsData?.shops) {
+        setShops(shopsData.shops);
+        setStatusNotice("");
+      } else {
+        setStatusNotice("Allow location access to discover approved nearby shops.");
+      }
     } catch {
       setStatusNotice("Could not connect to server.");
     }
@@ -174,7 +182,15 @@ export default function CustomerVoicePage() {
             lng: coords.lng,
           }),
         });
-        const data = (await res.json()) as AgentTurnResponse;
+        const responseBody = await res.json();
+        if (!res.ok) {
+          throw new Error(
+            typeof responseBody.error === "string"
+              ? responseBody.error
+              : `Agent request failed with status ${res.status}`
+          );
+        }
+        const data = responseBody as AgentTurnResponse;
         if (data.session) setSession(data.session);
         if (data.nearbyShops) setShops(data.nearbyShops);
         if (data.catalog) setActiveCatalog(data.catalog);
@@ -189,8 +205,9 @@ export default function CustomerVoicePage() {
 
         pushAgentLine(data.reply);
         await speakText(data.reply, data.language || language);
-      } catch {
-        const errLine = "Sorry, something went wrong. Please try again.";
+      } catch (error) {
+        const errLine =
+          error instanceof Error ? error.message : "Sorry, something went wrong. Please try again.";
         pushAgentLine(errLine);
         await speakText(errLine, language);
       } finally {
@@ -429,6 +446,72 @@ export default function CustomerVoicePage() {
     setMessages([{ id: "welcome", from: "agent", text: WELCOME_LINE }]);
     await loadInitialState();
     setShowSettings(false);
+  };
+
+  const selectShopByGesture = async (shop: Shop) => {
+    const res = await fetch("/api/agent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "select_shop", sessionId, shopId: shop.id }),
+    });
+    const data = await res.json();
+    if (data.session) setSession(data.session);
+    setGestureStatus(`${shop.name} selected`);
+    if ("vibrate" in navigator) navigator.vibrate(35);
+  };
+
+  const enableSpatialGestures = async () => {
+    if (gesturesEnabled) {
+      gestureControllerRef.current?.stop();
+      gestureControllerRef.current = null;
+      setGesturesEnabled(false);
+      setGestureStatus("iPhone gestures disabled.");
+      return;
+    }
+
+    const controller = new SpatialGestureController(
+      async (gesture: SpatialGesture) => {
+        if (gesture === "turn-left" || gesture === "turn-right") {
+          if (pendingApproval || upiBlinkPayment || shops.length === 0) return;
+          const currentIndex = shops.findIndex((shop) => shop.id === session?.selectedShopId);
+          const baseIndex = currentIndex >= 0 ? currentIndex : 0;
+          const direction = gesture === "turn-right" ? 1 : -1;
+          const nextIndex = (baseIndex + direction + shops.length) % shops.length;
+          await selectShopByGesture(shops[nextIndex]);
+          return;
+        }
+
+        if (gesture === "nod") {
+          if (pendingApproval) {
+            await handleApprovalDecision("approve");
+          } else if (upiBlinkPayment) {
+            await handleUpiBlinkResolve("approve");
+          } else if (!isListening && !isProcessing) {
+            setGestureStatus("Agent woken. Listening...");
+            if ("vibrate" in navigator) navigator.vibrate([35, 45, 35]);
+            await startListening();
+          }
+          return;
+        }
+
+        if (gesture === "shake") {
+          if (pendingApproval) {
+            await handleApprovalDecision("decline");
+          } else if (upiBlinkPayment) {
+            await handleUpiBlinkResolve("decline");
+          } else if (isListening) {
+            stopListening();
+            setGestureStatus("Conversation stopped.");
+          }
+          if ("vibrate" in navigator) navigator.vibrate([25, 30, 25]);
+        }
+      },
+      setGestureStatus
+    );
+
+    gestureControllerRef.current = controller;
+    const started = await controller.start();
+    setGesturesEnabled(started);
   };
 
   const cartTotal = (session?.cart || []).reduce(
@@ -915,6 +998,12 @@ export default function CustomerVoicePage() {
                 </button>
               </div>
             </div>
+
+            <GestureControl
+              enabled={gesturesEnabled}
+              status={gestureStatus}
+              onEnable={enableSpatialGestures}
+            />
 
             <div className="border-t border-[#c6c6c8]/50 pt-4">
               <button

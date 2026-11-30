@@ -7,11 +7,21 @@ import { SEED_SHOPS } from "@/lib/seed";
 import { speakText } from "@/lib/speech-client";
 import { Order, OrderStatus, Product } from "@/lib/types";
 
+async function parseMerchantResponse(res: Response) {
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Merchant request failed (${res.status})`);
+  return data;
+}
+
 export default function MerchantDashboardPage() {
   const [authenticated, setAuthenticated] = useState(false);
+  const [sessionChecked, setSessionChecked] = useState(false);
   const [pin, setPin] = useState("");
   const [pinError, setPinError] = useState("");
   const [shopId, setShopId] = useState(SEED_SHOPS[0].id);
+  const [shopName, setShopName] = useState(SEED_SHOPS[0].name);
+  const [apiError, setApiError] = useState("");
+  const [voiceUpdateSucceeded, setVoiceUpdateSucceeded] = useState(false);
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [summary, setSummary] = useState({ ordersToday: 0, revenueTodayInr: 0 });
@@ -26,13 +36,65 @@ export default function MerchantDashboardPage() {
   const [catalogQuery, setCatalogQuery] = useState("");
 
   const loadMerchantData = useCallback(async () => {
-    const res = await fetch(`/api/merchant?shopId=${encodeURIComponent(shopId)}`);
-    const data = await res.json();
-    if (data.shop?.upiId) setUpiIdInput((prev) => prev || data.shop.upiId);
-    if (data.catalog) setCatalog(data.catalog);
-    if (data.orders) setOrders(data.orders);
-    if (data.summary) setSummary(data.summary);
-  }, [shopId]);
+    try {
+      const res = await fetch("/api/merchant");
+      const data = await parseMerchantResponse(res);
+      setShopId(data.shopId);
+      setShopName(data.shop?.name || data.shopId);
+      if (data.shop?.upiId) setUpiIdInput((prev) => prev || data.shop.upiId);
+      setCatalog(data.catalog || []);
+      setOrders(data.orders || []);
+      setSummary(data.summary || { ordersToday: 0, revenueTodayInr: 0 });
+    } catch (error) {
+      if (error instanceof Error && error.message === "Merchant authentication required") {
+        setAuthenticated(false);
+        setPinError("Your merchant session expired. Please sign in again.");
+      }
+      setApiError(error instanceof Error ? error.message : "Could not load merchant data");
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/merchant");
+        if (res.status === 401) return;
+        const data = await parseMerchantResponse(res);
+        if (cancelled) return;
+        setShopId(data.shopId);
+        setShopName(data.shop?.name || data.shopId);
+        if (data.shop?.upiId) setUpiIdInput(data.shop.upiId);
+        setCatalog(data.catalog || []);
+        setOrders(data.orders || []);
+        setSummary(data.summary || { ordersToday: 0, revenueTodayInr: 0 });
+        setAuthenticated(true);
+      } catch (error) {
+        if (!cancelled) setApiError(error instanceof Error ? error.message : "Could not check merchant session");
+      } finally {
+        if (!cancelled) setSessionChecked(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const postMerchantAction = async (payload: Record<string, unknown>) => {
+    try {
+      const res = await fetch("/api/merchant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseMerchantResponse(res);
+      setApiError("");
+      return data;
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : "Merchant request failed");
+      return null;
+    }
+  };
 
   useEffect(() => {
     if (!authenticated) return;
@@ -44,95 +106,100 @@ export default function MerchantDashboardPage() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError("");
-    const res = await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "login", pin }),
-    });
-    const data = await res.json();
-    if (data.authenticated) {
+    try {
+      const res = await fetch("/api/merchant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "login", pin, shopId }),
+      });
+      await parseMerchantResponse(res);
       setAuthenticated(true);
-    } else {
-      setPinError("Invalid PIN. Demo PIN is 1234.");
+      setPin("");
+      setApiError("");
+      await loadMerchantData();
+    } catch (error) {
+      setPinError(error instanceof Error ? error.message : "Merchant sign-in failed");
     }
   };
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newPrice) return;
-    await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "upsert_product",
-        shopId,
-        name: newName,
-        priceInr: Number(newPrice),
-        unit: newUnit,
-      }),
+    const data = await postMerchantAction({
+      action: "upsert_product",
+      name: newName,
+      priceInr: Number(newPrice),
+      unit: newUnit,
     });
+    if (!data?.product) return;
     setNewName("");
     setNewPrice("");
     await loadMerchantData();
   };
 
   const handleToggleStock = async (productId: string) => {
-    await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "toggle_stock", shopId, productId }),
-    });
+    const data = await postMerchantAction({ action: "toggle_stock", productId });
+    if (!data?.product) return;
     await loadMerchantData();
   };
 
   const handleUpdatePrice = async (product: Product, nextPrice: number) => {
     if (Number.isNaN(nextPrice) || nextPrice < 0) return;
-    await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "upsert_product",
-        ...product,
-        priceInr: nextPrice,
-      }),
+    const data = await postMerchantAction({
+      action: "upsert_product",
+      ...product,
+      priceInr: nextPrice,
     });
+    if (!data?.product) return;
     await loadMerchantData();
   };
 
   const handleDeleteProduct = async (productId: string) => {
-    await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "delete_product", productId }),
-    });
+    const data = await postMerchantAction({ action: "delete_product", productId });
+    if (!data?.deleted) return;
     await loadMerchantData();
   };
 
   const handleOrderStatus = async (orderId: string, status: OrderStatus) => {
-    await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "update_order_status", orderId, status }),
-    });
+    const data = await postMerchantAction({ action: "update_order_status", orderId, status });
+    if (!data?.order) return;
     await loadMerchantData();
   };
 
   const handleVoiceCatalogUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!voiceCommand.trim()) return;
-    const res = await fetch("/api/merchant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "voice_update", shopId, utterance: voiceCommand }),
-    });
-    const data = await res.json();
-    setVoiceStatus(data.reply || "");
-    if (data.reply) {
-      await speakText(data.reply, "en-IN");
-    }
+    const data = await postMerchantAction({ action: "voice_update", utterance: voiceCommand });
+    if (!data) return;
+    setVoiceUpdateSucceeded(Boolean(data.updated));
+    setVoiceStatus(data.reply || "Price update did not complete");
+    if (data.updated && data.reply) await speakText(data.reply, "en-IN");
     setVoiceCommand("");
-    await loadMerchantData();
+    if (data.updated) await loadMerchantData();
   };
+
+  const handleLogout = async () => {
+    const data = await postMerchantAction({ action: "logout" });
+    if (!data) return;
+    setAuthenticated(false);
+    setSessionChecked(true);
+    setCatalog([]);
+    setOrders([]);
+    setUpiIdInput("");
+    setUpiStatus("");
+    setVoiceStatus("");
+    setApiError("");
+    setPinError("");
+  };
+
+  const handleRefresh = () => {
+    setApiError("");
+    void loadMerchantData();
+  };
+
+  if (!sessionChecked) {
+    return <p className="text-sm text-[#6e6e73]">Checking merchant session…</p>;
+  }
 
   if (!authenticated) {
     return (
@@ -144,10 +211,31 @@ export default function MerchantDashboardPage() {
           <h1 className="text-2xl font-bold">Merchant Login</h1>
         </div>
         <p className="text-base text-[#6e6e73]">
-          Enter your shop PIN to manage products, UPI ID, and live orders. (Demo PIN:{" "}
-          <code className="rounded bg-[#f5f5f7] px-1.5 py-0.5 font-semibold text-black">1234</code>)
+          Sign in to manage one shop&apos;s products, UPI ID, and live orders.
+          {process.env.NODE_ENV === "development" && (
+            <> Development demo PIN: <code className="rounded bg-[#f5f5f7] px-1.5 py-0.5 font-semibold text-black">1234</code>.</>
+          )}
         </p>
         <form onSubmit={handleLogin} className="space-y-4">
+          <label className="block space-y-1 text-sm font-medium text-[#6e6e73]">
+            Shop for this session
+            <select
+              aria-label="Select shop for this session"
+              value={shopId}
+              onChange={(e) => {
+                const shop = SEED_SHOPS.find((candidate) => candidate.id === e.target.value);
+                setShopId(e.target.value);
+                if (shop) setShopName(shop.name);
+                setUpiIdInput("");
+                setUpiStatus("");
+              }}
+              className="w-full rounded-full bg-[#f5f5f7] px-4 py-3 text-base text-black"
+            >
+              {SEED_SHOPS.map((shop) => (
+                <option key={shop.id} value={shop.id}>{shop.name}</option>
+              ))}
+            </select>
+          </label>
           <input
             type="password"
             inputMode="numeric"
@@ -176,35 +264,30 @@ export default function MerchantDashboardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Bot color={bot.color} shape={bot.shape} size={40} mood="awake" />
-          <h1 className="text-2xl font-bold tracking-tight text-black">Merchant</h1>
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-black">Merchant</h1>
+            <p className="text-sm text-[#6e6e73]">{shopName}</p>
+          </div>
         </div>
         <div className="flex items-center gap-2">
-          <select
-            aria-label="Select shop"
-            value={shopId}
-            onChange={(e) => {
-              setShopId(e.target.value);
-              setUpiIdInput("");
-              setUpiStatus("");
-            }}
-            className="rounded-full bg-[#e5e5ea] px-4 py-2 text-sm font-semibold text-black"
-          >
-            {SEED_SHOPS.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
           <button
             type="button"
-            onClick={loadMerchantData}
+            onClick={handleRefresh}
             aria-label="Refresh dashboard"
             className="pressable flex size-9 items-center justify-center rounded-full bg-[#e5e5ea] text-black"
           >
             <RefreshCw className="h-4 w-4" />
           </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="pressable rounded-full bg-[#e5e5ea] px-4 py-2 text-sm font-semibold text-black"
+          >
+            Log out
+          </button>
         </div>
       </div>
+      {apiError && <p role="alert" className="rounded-xl bg-[#fff0ef] p-3 text-sm font-medium text-[#c62828]">{apiError}</p>}
 
       {/* Shop UPI ID Editor */}
       <section className="rounded-[16px] bg-white p-5 space-y-3 shadow-[0_2px_10px_rgba(0,0,0,0.03)]">
@@ -213,17 +296,11 @@ export default function MerchantDashboardPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             setUpiStatus("");
-            const res = await fetch("/api/merchant", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "update_upi_id", shopId, upiId: upiIdInput }),
-            });
-            const data = await res.json();
+            const data = await postMerchantAction({ action: "update_upi_id", upiId: upiIdInput });
+            if (!data) return;
             if (data.shop) {
               setUpiIdInput(data.shop.upiId);
               setUpiStatus(`Saved UPI ID: ${data.shop.upiId}`);
-            } else {
-              setUpiStatus(data.error || "Failed to save UPI ID");
             }
           }}
           className="flex gap-2"
@@ -278,7 +355,11 @@ export default function MerchantDashboardPage() {
             Update
           </button>
         </form>
-        {voiceStatus && <p className="text-sm font-medium text-[#34c759]">{voiceStatus}</p>}
+        {voiceStatus && (
+          <p className={`text-sm font-medium ${voiceUpdateSucceeded ? "text-[#34c759]" : "text-[#c62828]"}`}>
+            {voiceStatus}
+          </p>
+        )}
       </section>
 
       {/* Live Incoming Orders */}

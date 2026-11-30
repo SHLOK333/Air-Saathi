@@ -4,6 +4,8 @@ import {
   findNearbyShops,
   getCatalog,
   getOrCreateSession,
+  getOrderById,
+  getPaymentById,
   resetDemoDatabase,
   saveSession,
   upsertProduct,
@@ -156,6 +158,123 @@ describe("Air Saathi End-to-End Acceptance Suite", () => {
       idempotencyKey: "same-key-123",
     });
     expect(p1.payment.id).toBe(p2.payment.id);
+  });
+
+  it("fails closed for production payment initiation and requires the production secret", async () => {
+    const catalog = await getCatalog("sai-kirana");
+    const milk = catalog.find((product) => product.name === "Milk")!;
+    const env = process.env as unknown as Record<string, string | undefined>;
+    const previousEnv = {
+      nodeEnv: process.env.NODE_ENV,
+      paymentMode: process.env.PAYMENT_MODE,
+      paymentSecret: process.env.PAYMENT_SIM_SECRET,
+    };
+
+    env.NODE_ENV = "production";
+    process.env.PAYMENT_MODE = "simulated";
+    delete process.env.PAYMENT_SIM_SECRET;
+    try {
+      const input = {
+        sessionId: "production-payment-test",
+        shopId: "sai-kirana",
+        items: [
+          {
+            productId: milk.id,
+            name: milk.name,
+            priceInr: milk.priceInr,
+            unit: milk.unit,
+            quantity: 1,
+          },
+        ],
+        spendLimitInr: 500,
+        idempotencyKey: "production-simulation-refused",
+      };
+
+      await expect(initiateSimulatedPayment(input)).rejects.toThrow(
+        "PAYMENT_SIM_SECRET is required in production"
+      );
+      process.env.PAYMENT_SIM_SECRET = "production-test-secret-with-enough-entropy";
+      await expect(initiateSimulatedPayment(input)).rejects.toThrow(
+        "no cryptographically verified payment gateway integration is configured"
+      );
+    } finally {
+      if (previousEnv.nodeEnv === undefined) delete env.NODE_ENV;
+      else env.NODE_ENV = previousEnv.nodeEnv;
+      if (previousEnv.paymentMode === undefined) delete process.env.PAYMENT_MODE;
+      else process.env.PAYMENT_MODE = previousEnv.paymentMode;
+      if (previousEnv.paymentSecret === undefined) delete process.env.PAYMENT_SIM_SECRET;
+      else process.env.PAYMENT_SIM_SECRET = previousEnv.paymentSecret;
+    }
+  });
+
+  it("does not treat the unimplemented Razorpay test mode as simulation", async () => {
+    const previousMode = process.env.PAYMENT_MODE;
+    process.env.PAYMENT_MODE = "razorpay_test";
+    try {
+      await expect(
+        initiateSimulatedPayment({
+          sessionId: "unsupported-payment-mode-test",
+          shopId: "sai-kirana",
+          items: [],
+          spendLimitInr: 500,
+          idempotencyKey: "unsupported-payment-mode",
+        })
+      ).rejects.toThrow("PAYMENT_MODE=razorpay_test is not supported");
+    } finally {
+      if (previousMode === undefined) delete process.env.PAYMENT_MODE;
+      else process.env.PAYMENT_MODE = previousMode;
+    }
+  });
+
+  it("does not settle production payments from client approval or a claimed UTR", async () => {
+    const catalog = await getCatalog("sai-kirana");
+    const milk = catalog.find((product) => product.name === "Milk")!;
+    const { payment } = await initiateSimulatedPayment({
+      sessionId: "production-approval-test",
+      shopId: "sai-kirana",
+      items: [
+        {
+          productId: milk.id,
+          name: milk.name,
+          priceInr: milk.priceInr,
+          unit: milk.unit,
+          quantity: 1,
+        },
+      ],
+      spendLimitInr: 0,
+      idempotencyKey: "production-client-approval-refused",
+    });
+    const env = process.env as unknown as Record<string, string | undefined>;
+    const previousEnv = {
+      nodeEnv: process.env.NODE_ENV,
+      paymentMode: process.env.PAYMENT_MODE,
+      paymentSecret: process.env.PAYMENT_SIM_SECRET,
+    };
+
+    env.NODE_ENV = "production";
+    process.env.PAYMENT_MODE = "simulated";
+    process.env.PAYMENT_SIM_SECRET = "production-test-secret-with-enough-entropy";
+    try {
+      await expect(
+        resolvePaymentApproval({
+          paymentId: payment.id,
+          approvalToken: payment.approvalToken!,
+          decision: "approve",
+          upiRef: "client-claimed-utr-12345",
+        })
+      ).rejects.toThrow(
+        "no cryptographically verified payment gateway integration is configured"
+      );
+      expect((await getPaymentById(payment.id))?.status).toBe("pending");
+      expect((await getOrderById(payment.orderId))?.status).toBe("confirmed");
+    } finally {
+      if (previousEnv.nodeEnv === undefined) delete env.NODE_ENV;
+      else env.NODE_ENV = previousEnv.nodeEnv;
+      if (previousEnv.paymentMode === undefined) delete process.env.PAYMENT_MODE;
+      else process.env.PAYMENT_MODE = previousEnv.paymentMode;
+      if (previousEnv.paymentSecret === undefined) delete process.env.PAYMENT_SIM_SECRET;
+      else process.env.PAYMENT_SIM_SECRET = previousEnv.paymentSecret;
+    }
   });
 
   it("reflects merchant price updates immediately in the agent's next answer", async () => {

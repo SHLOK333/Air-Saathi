@@ -1,6 +1,6 @@
 # Air Saathi — Voice-First Local Commerce
 
-> **Speak to nearby local shops in your own language, confirm your order by voice, and pay in one tap—without navigating a shopping app.**
+> **Speak to nearby local shops in your own language, confirm your order by voice, and hand off to a UPI app—without navigating a shopping app.**
 
 Air Saathi is a voice-first, accessible mobile web PWA built for local Indian commerce (kiranas, cafes, and parlours). It lets customers discover nearby shops, ask live prices, place code-mixed voice orders, and pay via **UPI Blink** (direct Google Pay / PhonePe / Paytm deep links + QR) or simulated INR with spending limits.
 
@@ -20,8 +20,23 @@ Air Saathi is a voice-first, accessible mobile web PWA built for local Indian co
 - **Voice-First Customer App (`/`):** Large, high-contrast UI (`20px+` body, `32px+` totals), a pulsing microphone button, spoken + live-text replies (`aria-live="polite"`), editable `+`/`-` cart summary, and a *"Type instead"* fallback.
 - **6 Indian Languages + Code-Mixing:** Supports **Hindi, Marathi, Tamil, Bengali, Telugu, and English** with multi-language quantity parsing (`ek`, `do`, `don`, `rendu`, `teen`, `two`), product synonyms (`doodh` → Milk, `pav` → Bread), and fuzzy matching.
 - **Tool-Constrained AI Agent:** Claude Haiku 5.5 (`claude-haiku-5-5`) is strictly constrained to 7 catalog/order/payment tools (`find_shops`, `get_catalog`, `check_stock`, `add_item`, `set_quantity`, `confirm_order`, `request_payment`)—with an automatic rule-based fallback if no API key is configured.
-- **Merchant Dashboard (`/merchant`):** PIN-protected (`1234`), live incoming order queue (`new → ready → collected`), one-tap In/Out of Stock toggles, product CRUD, **UPI ID editor**, and voice price updates (*"Milk ka daam 32 rupaye kar do"*).
-- **UPI Blink & Safe Payments (`/pay/[paymentId]` & `/history`):** Direct `upi://pay`, `tez://upi/pay` (Google Pay), `phonepe://pay`, and `paytmmp://pay` deep links + scannable QR code, alongside a simulated INR payment service with idempotency keys and over-limit phone approval.
+- **Merchant Dashboard (`/merchant`):** Short-lived, signed, one-shop server sessions; live incoming order queue (`new → ready → collected`), one-tap In/Out of Stock toggles, product CRUD, **UPI ID editor**, and voice price updates (*"Milk ka daam 32 rupaye kar do"*). The demo PIN is available only in development unless configured explicitly.
+- **UPI Blink & Safe Payments (`/pay/[paymentId]` & `/history`):** Direct `upi://pay`, `tez://upi/pay` (Google Pay), `phonepe://pay`, and `paytmmp://pay` deep links + scannable QR code. UPI handoff is not server-verified settlement; production payment APIs fail closed until a provider and verified webhook are integrated. Simulated INR payment is development/test only.
+
+---
+
+## React Native / Expo App
+
+The separate Expo app is in [`Air-Saathi-RN/`](./Air-Saathi-RN/). It adds a mobile-friendly Explore and Map experience, phone-motion gestures, and an iOS AirPods head-motion integration.
+
+```powershell
+cd Air-Saathi-RN
+npm install
+npm run test:motion
+npx expo start
+```
+
+The motion replay suite tests deterministic synthetic samples; it is not physical-device validation. AirPods motion requires a compatible iPhone/AirPods development build and Xcode on macOS. Phone gyroscope/accelerometer behavior still needs physical iOS and Android validation. See the [motion engineering report](./Air-Saathi-RN/docs/motion-engineering.md).
 
 ---
 
@@ -76,14 +91,14 @@ sequenceDiagram
     Agent-->>App: Stage = CONFIRM ("Total is ₹100. Proceed?")
     App-->>User: Speaks & displays order read-back
 
-    alt Simulated Pay (Within ₹500 Limit)
+    alt Development-only simulated pay (not production settlement)
         User->>App: "Yes, pay"
         App->>Agent: initiateSimulatedPayment (idempotencyKey)
         Agent->>Agent: created -> pending -> success
         Agent-->>Shop: Order appears live (status: new)
         Agent-->>App: status = success + Receipt
         App-->>User: Speaks "Payment successful"
-    else Over Spending Limit (e.g. ₹80 Demo Toggle)
+    else Development-only approval flow (over a demo spending limit)
         User->>App: "Yes, pay"
         Agent->>Agent: created -> pending (HMAC approvalToken)
         Agent-->>App: requiresApproval = true
@@ -91,23 +106,23 @@ sequenceDiagram
         User->>App: Taps Approve (verifies HMAC token)
         App->>Agent: resolvePaymentApproval -> success
         Agent-->>Shop: Order appears live (status: new)
-    else UPI Blink (Manual Real-App Handoff)
+    else UPI app handoff (settlement is not verified)
         User->>App: Taps "Pay via UPI Blink"
         App->>Agent: mode = upi_blink -> status = pending
         Agent-->>App: Shop upiId + deep links + QR + /pay/[id]
         User->>UPI: Taps GPay / PhonePe / Paytm or scans QR
         UPI-->>User: Completes UPI transfer manually
-        User->>App: Taps "I've Paid" (+ optional 12-digit UTR)
-        App->>Agent: resolvePaymentApproval -> success
-        Agent-->>Shop: Order appears live (status: new)
+        User->>App: Returns from UPI (may enter a UTR)
+        App->>Agent: No verified settlement proof
+        Agent-->>App: Remains pending; production payment is unavailable
     end
 ```
 
 ---
 
-## Seeded Geo-Tagged Pune Agents
+## Development-Only Seed Data
 
-Results are sorted by Haversine/PostGIS distance from the user's GPS location (falling back to Pune `18.5204, 73.8567` if location permission is denied):
+The following Pune entries and catalogs are fixtures for local development and acceptance tests. They are marked as demo/unverified, are not returned by the public nearby-shop API, and must not be used as real business locations:
 
 | Shop / Agent | Category | Coordinates (`lat, lng`) | Catalog Size | Demo UPI ID (editable in `/merchant`) |
 | --- | --- | --- | --- | --- |
@@ -121,7 +136,7 @@ Results are sorted by Haversine/PostGIS distance from the user's GPS location (f
 
 ## Quick Start with Docker Compose
 
-From the repository root, start the entire app with **no extra steps**:
+From the repository root, start the local development demo:
 
 ```bash
 docker compose up --build
@@ -129,18 +144,18 @@ docker compose up --build
 
 Then open:
 - **Customer Voice App:** `http://localhost:3000`
-- **Merchant Dashboard:** `http://localhost:3000/merchant` (Demo PIN: `1234`)
+- **Merchant Dashboard:** `http://localhost:3000/merchant` (development demo PIN: `1234`)
 - **Receipts & Order History:** `http://localhost:3000/history`
 - **Health Check:** `http://localhost:3000/api/health`
 
-The app works out-of-the-box with **zero API keys** (using Browser Web Speech API / `speechSynthesis`, the built-in code-mixed intent parser, and local JSON persistence in `/app/data/db.json`).
+The local demo works with **zero API keys** (using Browser Web Speech API / `speechSynthesis`, the built-in code-mixed intent parser, and local JSON persistence in `/app/data/db.json`). This is not a production deployment configuration.
 
 ### Local Development & Tests (without Docker)
 
 ```bash
 cp .env.example .env   # optional: add API keys
 pnpm install
-pnpm test              # runs 10 Vitest acceptance tests
+pnpm test              # runs the Vitest regression suite
 pnpm dev               # starts Next.js dev server on http://localhost:3000
 ```
 
@@ -162,19 +177,28 @@ All variables are optional for local demo mode (fallbacks activate automatically
 | `WHISPER_SERVICE_URL` | Optional self-hosted `faster-whisper` `/transcribe` URL | No |
 | `ANTHROPIC_API_KEY` | Claude Haiku 5.5 agent brain with 7 catalog/order/payment tools | Recommended |
 | `AGENT_MODEL` | Anthropic model ID (default: `claude-haiku-5-5`) | No |
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL (optional; falls back to local JSON) | No |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL (required for shared approved-shop/product storage) | **Yes** |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key | No |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase key for Postgres/PostGIS queries | No |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase key for Postgres/PostGIS queries | **Yes** |
 | `DATABASE_URL` | Postgres connection string | No |
-| `PAYMENT_MODE` | `simulated` (default) \| `razorpay_test` | No |
-| `PAYMENT_SIM_SECRET` | HMAC-SHA256 secret for signing approval tokens | No |
+| `SHOP_SEARCH_RADIUS_METERS` / `SHOP_SEARCH_MAX_RESULTS` | Bounded verified-shop discovery radius and count | No |
+| `SHOP_CORS_ORIGINS` | Comma-separated exact browser origins allowed to call shop discovery | Required for cross-origin clients |
+| `PAYMENT_MODE` | Development/test only: `simulated`; `razorpay_test` is not implemented | No |
+| `PAYMENT_SIM_SECRET` | HMAC-SHA256 secret for development approval tokens; production payments remain disabled | No |
 | `DEFAULT_SPEND_LIMIT_INR` | Per-order spending limit before phone approval (default: `500`) | No |
-| `DEMO_LAT` / `DEMO_LNG` | Fallback Pune coordinates (`18.5204`, `73.8567`) if GPS is denied | No |
-| `MERCHANT_DEMO_PIN_HASH` | SHA-256 hash of Merchant Dashboard PIN (default hashes `1234`) | No |
+| `DEMO_LAT` / `DEMO_LNG` | Development/test fallback only; public production discovery requires valid coordinates | No |
+| `MERCHANT_PIN_HASH` | SHA-256 hash of the Merchant Dashboard PIN (`MERCHANT_DEMO_PIN_HASH` is accepted only in development for compatibility) | **Yes** |
+| `MERCHANT_SESSION_SECRET` | Random secret of at least 32 bytes for signing merchant sessions | **Yes** |
+| `MERCHANT_SHOP_ID` | One approved shop bound to the configured production merchant PIN | **Yes** |
+
+Production deployment must set `MERCHANT_PIN_HASH`, `MERCHANT_SESSION_SECRET`, and `MERCHANT_SHOP_ID`. Generate the PIN hash as the lowercase SHA-256 hex digest of the intended PIN, set the session secret to at least 32 cryptographically random bytes, and bind the credential to one approved shop ID. Production does not fall back to the development PIN, legacy demo PIN hash, or signing secret. Merchant sessions expire after four hours, use an HttpOnly/SameSite=Strict cookie, and mutating requests require a same-origin `Origin` header.
+
+The current app has no per-owner identity or shop-to-user provisioning source. The configured PIN is therefore a shared credential, and selecting a shop at sign-in binds that session to exactly that shop; this is not multi-merchant account provisioning or proof that the PIN holder owns that shop. Add a real identity/ownership source before presenting the dashboard as independently provisioned merchant accounts.
 
 ---
 
 ## What Is Simulated vs. Real
 
-- **Simulated:** Automatic in-app INR settlement (`PAYMENT_MODE=simulated`), demo store catalogs/UPI IDs, and local JSON persistence (`data/db.json`) when Supabase is not configured.
-- **Real:** Browser/Sarvam/OpenAI/Whisper speech pipeline, Claude Haiku 5.5 tool calling, Supabase PostGIS geo-queries (when configured), and **UPI Blink** deep links (`upi://pay`, `tez://`, `phonepe://`, `paytmmp://`) + QR codes that hand off directly to real UPI apps on mobile.
+- **Development-only simulation:** Automatic in-app INR settlement (`PAYMENT_MODE=simulated`) and local JSON fixtures. Production payment endpoints fail closed because no server-verified payment-provider integration or webhook is implemented.
+- **Real handoff, not verified settlement:** **UPI Blink** deep links (`upi://pay`, `tez://`, `phonepe://`, `paytmmp://`) and QR codes can open UPI apps, but a client-entered UTR or confirmation is not proof of settlement and cannot mark an order paid in production.
+- **Backend:** Apply `supabase/schema.sql` and configure the server-side Supabase URL/service-role key for approved shop discovery and product/shop storage. Orders, sessions, and payments still have local-JSON paths; they are not yet a production shared source of truth.

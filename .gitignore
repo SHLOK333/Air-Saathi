@@ -18,3 +18,10 @@ data/
 # OS / Debug
 .DS_Store
 *.log
+
+# Expo mobile app generated files
+Air-Saathi-RN/.expo/
+Air-Saathi-RN/dist/
+Air-Saathi-RN/web-build/
+Air-Saathi-RN/ios/
+Air-Saathi-RN/android/

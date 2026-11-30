@@ -9,13 +9,21 @@ CREATE TABLE IF NOT EXISTS shops (
   address TEXT NOT NULL,
   lat DOUBLE PRECISION NOT NULL,
   lng DOUBLE PRECISION NOT NULL,
+  verified BOOLEAN NOT NULL DEFAULT FALSE,
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
   location GEOGRAPHY(POINT, 4326) GENERATED ALWAYS AS (
     ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography
   ) STORED,
   languages TEXT[] NOT NULL DEFAULT ARRAY['hi-IN', 'mr-IN', 'en-IN'],
   greeting TEXT NOT NULL,
+  upi_id TEXT NOT NULL DEFAULT 'airsaathi@okaxis',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe for existing installations: existing shops remain unverified and hidden.
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS is_demo BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS upi_id TEXT NOT NULL DEFAULT 'airsaathi@okaxis';
 
 CREATE INDEX IF NOT EXISTS idx_shops_location ON shops USING GIST (location);
 
@@ -80,8 +88,16 @@ CREATE TABLE IF NOT EXISTS payments (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Helper RPC for PostGIS nearby shop search
-CREATE OR REPLACE FUNCTION find_nearby_shops(user_lat DOUBLE PRECISION, user_lng DOUBLE PRECISION, max_results INTEGER DEFAULT 10)
+-- Replace the previous three-argument function so callers cannot bypass radius limits.
+DROP FUNCTION IF EXISTS find_nearby_shops(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER);
+DROP FUNCTION IF EXISTS find_nearby_shops(DOUBLE PRECISION, DOUBLE PRECISION, INTEGER, DOUBLE PRECISION);
+
+CREATE FUNCTION find_nearby_shops(
+  user_lat DOUBLE PRECISION,
+  user_lng DOUBLE PRECISION,
+  max_results INTEGER DEFAULT 10,
+  search_radius_meters DOUBLE PRECISION DEFAULT 10000
+)
 RETURNS TABLE (
   id TEXT,
   name TEXT,
@@ -89,10 +105,20 @@ RETURNS TABLE (
   address TEXT,
   lat DOUBLE PRECISION,
   lng DOUBLE PRECISION,
+  verified BOOLEAN,
+  is_demo BOOLEAN,
   languages TEXT[],
   greeting TEXT,
+  upi_id TEXT,
   distance_meters DOUBLE PRECISION
 ) AS $$
+BEGIN
+  IF user_lat IS NULL OR user_lat < -90 OR user_lat > 90
+    OR user_lng IS NULL OR user_lng < -180 OR user_lng > 180 THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
   SELECT
     s.id,
     s.name,
@@ -100,13 +126,21 @@ RETURNS TABLE (
     s.address,
     s.lat,
     s.lng,
+    s.verified,
+    s.is_demo,
     s.languages,
     s.greeting,
-    ST_Distance(
+    s.upi_id,
+    ST_Distance(s.location, ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography)
+  FROM shops AS s
+  WHERE s.verified IS TRUE
+    AND s.is_demo IS FALSE
+    AND ST_DWithin(
       s.location,
-      ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography
-    ) AS distance_meters
-  FROM shops s
-  ORDER BY distance_meters ASC
-  LIMIT max_results;
-$$ LANGUAGE SQL STABLE;
+      ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography,
+      LEAST(GREATEST(COALESCE(search_radius_meters, 10000), 100), 50000)
+    )
+  ORDER BY ST_Distance(s.location, ST_SetSRID(ST_MakePoint(user_lng, user_lat), 4326)::geography)
+  LIMIT LEAST(GREATEST(COALESCE(max_results, 10), 1), 50);
+END;
+$$ LANGUAGE plpgsql STABLE;

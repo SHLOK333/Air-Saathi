@@ -1,0 +1,154 @@
+.air-saathi-map {
+  position: relative;
+  height: min(52vh, 540px);
+  min-height: 360px;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid #e5e5ea;
+  border-radius: 28px;
+  background: #e9edf5;
+  box-shadow: 0 12px 32px rgba(18, 24, 42, 0.1);
+  z-index: 0;
+}
+
+.air-saathi-map .leaflet-container {
+  height: 100%;
+  width: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.air-saathi-map .leaflet-tile {
+  filter: saturate(0.78) hue-rotate(7deg) contrast(1.02);
+}
+
+.air-saathi-map::after {
+  position: absolute;
+  z-index: 450;
+  inset: 0;
+  background:
+    radial-gradient(circle at 52% 46%, rgba(214, 255, 131, 0.19), transparent 34%),
+    repeating-linear-gradient(0deg, transparent 0 47px, rgba(47, 64, 34, 0.035) 48px 49px),
+    repeating-linear-gradient(90deg, transparent 0 47px, rgba(47, 64, 34, 0.035) 48px 49px);
+  content: "";
+  pointer-events: none;
+}
+
+.air-saathi-map.is-picking .leaflet-container {
+  cursor: crosshair;
+}
+
+.air-saathi-map .leaflet-control-attribution {
+  font-size: 9px;
+}
+
+.air-saathi-map-pin-wrap,
+.air-saathi-user-pin-wrap,
+.air-saathi-draft-pin-wrap {
+  background: transparent;
+  border: 0;
+}
+
+.air-saathi-map-pin {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 2px solid #fff;
+  border-radius: 14px;
+  background: var(--pin-color);
+  box-shadow: 0 4px 12px rgba(18, 24, 42, 0.25);
+  font-size: 18px;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.air-saathi-map-pin.is-selected {
+  position: relative;
+  transform: scale(1.16);
+  border: 3px solid #171717;
+  box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.7), 0 6px 16px rgba(18, 24, 42, 0.28);
+}
+
+.air-saathi-map-pin.is-selected::after {
+  position: absolute;
+  inset: -8px;
+  border: 1px solid rgba(37, 46, 26, 0.38);
+  border-radius: 18px;
+  animation: air-saathi-agent-pulse 1.8s ease-out infinite;
+  content: "";
+  pointer-events: none;
+}
+
+@keyframes air-saathi-agent-pulse {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.92);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+.air-saathi-user-pin {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border: 3px solid white;
+  border-radius: 50%;
+  background: #4285f4;
+  box-shadow: 0 0 0 7px rgba(66, 133, 244, 0.2);
+}
+
+.air-saathi-user-pin span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: white;
+}
+
+.air-saathi-draft-pin {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 3px solid white;
+  border-radius: 50%;
+  background: #171717;
+  color: white;
+  font-size: 25px;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(18, 24, 42, 0.3);
+}
+
+.air-saathi-map-pick-hint {
+  position: absolute;
+  z-index: 500;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #171717;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(18, 24, 42, 0.15);
+  pointer-events: none;
+}
+.air-saathi-map-empty {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  color: #6e6e73;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+}

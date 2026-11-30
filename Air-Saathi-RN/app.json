@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "Air-Saathi-RN",
+    "slug": "Air-Saathi-RN",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to use the microphone.",
+          "speechRecognitionPermission": "Allow $(PRODUCT_NAME) to recognize speech."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Air Saathi uses your location to show nearby shops and place your shop pin."
+        }
+      ],
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "Air Saathi uses device motion to let you navigate hands-free."
+        }
+      ]
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMotionUsageDescription": "Air Saathi uses device or AirPods motion to select agents and recognize gestures.",
+        "NSMicrophoneUsageDescription": "Air Saathi uses the microphone for hands-free voice shopping.",
+        "NSSpeechRecognitionUsageDescription": "Air Saathi converts your spoken shopping requests into text."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}
